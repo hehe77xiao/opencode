@@ -443,6 +443,7 @@ export function createData(config: CreateDataInput) {
   // once settled.
   const jobUpdates = new Map<string, Map<string, JobInfo | undefined>>()
   const pendingUpdates = new Map<string, Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>>()
+  const formUpdates = new Map<string, Map<string, FormInfo | undefined>>()
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
@@ -473,6 +474,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function removeForm(sessionID: string, formID: string, ref?: LocationRef) {
+    formUpdates.get(sessionID)?.set(formID, undefined)
     const forms = store.session.form[sessionID]
     if (!forms) return false
     const location = ref && locationKey(ref)
@@ -1485,6 +1487,7 @@ export function createData(config: CreateDataInput) {
       case "form.created": {
         const form = event.data.form
         if (form.sessionID === "global") break
+        formUpdates.get(form.sessionID)?.set(form.id, form)
         if (store.session.form[form.sessionID]?.some((existing) => existing.id === form.id)) return
         setStore("session", "form", form.sessionID, [...(store.session.form[form.sessionID] ?? []), form])
         return
@@ -1555,6 +1558,7 @@ export function createData(config: CreateDataInput) {
         break
       // Only the "global" elicitation form is listed per Location; session forms are stored above the guard.
       case "form.created":
+        formUpdates.get("global")?.set(event.data.form.id, event.data.form)
         if (event.data.form.sessionID !== "global") break
         if (store.session.form.global?.some((form) => form.id === event.data.form.id)) break
         setStore("session", "form", "global", [...(store.session.form.global ?? []), { ...event.data.form, location }])
@@ -2342,9 +2346,22 @@ export function createData(config: CreateDataInput) {
               return
             }
             const started = deletionEpoch
-            const list = await api().session.form.list({ sessionID }).catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "form", sessionID, list)
+            const updates = new Map<string, FormInfo | undefined>()
+            formUpdates.set(sessionID, updates)
+            try {
+              const list = await api().session.form.list({ sessionID }).catch(evictMissing)
+              if ((deletedAt.get(sessionID) ?? 0) > started) return
+              // Live form events can overtake this HTTP response. Apply them so an older
+              // snapshot cannot drop a new form or resurrect a settled one.
+              const current = new Map(list.map((form) => [form.id, form]))
+              updates.forEach((form, id) => {
+                if (form === undefined) current.delete(id)
+                else current.set(id, form)
+              })
+              setStore("session", "form", sessionID, [...current.values()])
+            } finally {
+              if (formUpdates.get(sessionID) === updates) formUpdates.delete(sessionID)
+            }
           })
         },
         invalidate(sessionID: string, ref?: LocationRef) {
