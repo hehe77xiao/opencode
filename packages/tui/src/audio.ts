@@ -1,8 +1,15 @@
 import { Audio, type AudioErrorContext, type AudioPlayOptions, type AudioSound } from "@opentui/core"
 import { readFile } from "node:fs/promises"
 
+const IDLE_POLL_MS = 250
+// Chimes are 0.4-0.7s and notifications arrive in bursts (several subagent_done in one
+// second, a question followed by a permission). Requiring this many consecutive idle
+// polls keeps one burst on a single device session instead of stopping and restarting it.
+const IDLE_RELEASE_POLLS = 4
+
 let audio: Audio | null | undefined
 const sounds = new Map<string, Promise<AudioSound | null>>()
+let cancelIdleWatch: (() => void) | undefined
 
 function getAudio() {
   if (audio !== undefined) return audio
@@ -39,11 +46,56 @@ export function play(sound: AudioSound, options?: AudioPlayOptions) {
   const current = getAudio()
   if (!current) return null
   if (!current.isStarted() && !current.start()) return null
-  return current.play(sound, options)
+  const voice = current.play(sound, options)
+  if (current.isStarted()) watchUntilIdle(current)
+  return voice
+}
+
+export function isStarted() {
+  return audio?.isStarted() ?? false
 }
 
 export function dispose() {
+  cancelIdleWatch?.()
+  cancelIdleWatch = undefined
   audio?.dispose()
   audio = undefined
   sounds.clear()
+}
+
+// A running playback device holds a system-wide sleep assertion while it is
+// open (on macOS coreaudiod prevents idle sleep for every process with an
+// active audio output), so stop it once the attention sound is over.
+// The next play() starts the device again. OpenTUI Audio has no per-voice
+// ended event, so finish detection polls the mixer's active voice count and
+// waits out IDLE_RELEASE_POLLS quiet polls before releasing the device.
+export type AudioDevice = Pick<Audio, "getStats" | "stop">
+
+export function watchUntilIdle(device: AudioDevice) {
+  cancelIdleWatch?.()
+  let idlePolls = 0
+  const timer = setInterval(() => {
+    const stats = device.getStats()
+    if (stats === null) {
+      // getStats only fails once the engine is gone, which means the device is
+      // already released; keep polling here would spin and re-emit an error.
+      stopWatch()
+      return
+    }
+    if (stats.voicesActive > 0) {
+      idlePolls = 0
+      return
+    }
+    idlePolls += 1
+    if (idlePolls < IDLE_RELEASE_POLLS) return
+    stopWatch()
+    device.stop()
+  }, IDLE_POLL_MS)
+  timer.unref()
+
+  function stopWatch() {
+    clearInterval(timer)
+    cancelIdleWatch = undefined
+  }
+  cancelIdleWatch = stopWatch
 }
