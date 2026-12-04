@@ -2,6 +2,23 @@
 
 Release notes for OpenCode V2, newest first.
 
+## v2.4.4-fix.1 — 2026-12-04
+
+Fork release: v2.4.4 plus the fixes below.
+
+### TUI
+
+#### Bug fixes
+
+- Attention chimes release the audio output device when the sound is over, so coreaudiod no longer keeps a live stream, a sleep assertion, and Bluetooth headphones claimed for the rest of the process. The release waits out four quiet polls so a burst of notifications stays on one device session, and ends after 40 unreadable stats reads so a mixer that stopped reporting cannot hold the device forever.
+
+### Client
+
+#### Bug fixes
+
+- Session forms created without a location are stored instead of dropped.
+- Live form events survive a form list refresh instead of being overwritten by the snapshot.
+
 ## v2.4.4 — 2026-12-02
 
 ### Highlights
