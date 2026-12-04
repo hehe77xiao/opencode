@@ -6,6 +6,10 @@ const IDLE_POLL_MS = 250
 // second, a question followed by a permission). Requiring this many consecutive idle
 // polls keeps one burst on a single device session instead of stopping and restarting it.
 const IDLE_RELEASE_POLLS = 4
+// A stats read that fails counts as still playing so it cannot cut a chime short; this
+// bounds those reads so an engine that stopped reporting is not polled for the rest of
+// the process.
+const IDLE_STATS_POLLS = 40
 
 let audio: Audio | null | undefined
 const sounds = new Map<string, Promise<AudioSound | null>>()
@@ -74,14 +78,18 @@ export type AudioDevice = Pick<Audio, "getStats" | "stop">
 export function watchUntilIdle(device: AudioDevice) {
   cancelIdleWatch?.()
   let idlePolls = 0
+  let unreadablePolls = 0
   const timer = setInterval(() => {
     const stats = device.getStats()
     if (stats === null) {
-      // getStats only fails once the engine is gone, which means the device is
-      // already released; keep polling here would spin and re-emit an error.
+      unreadablePolls += 1
+      if (unreadablePolls < IDLE_STATS_POLLS) return
+      // The engine stopped reporting, so the device is already released: end the
+      // watch without calling stop(), which would only re-emit the same failure.
       stopWatch()
       return
     }
+    unreadablePolls = 0
     if (stats.voicesActive > 0) {
       idlePolls = 0
       return

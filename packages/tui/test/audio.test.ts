@@ -3,7 +3,8 @@ import { defaultSoundPath } from "#attention-sounds"
 import { dispose, isStarted, loadSoundFile, play, watchUntilIdle } from "../src/audio"
 
 // The release watch has only getStats() to read, so the fake answers one entry per poll;
-// null means an engine that stopped reporting, and the last entry repeats forever.
+// null means a failed stats read, and the last entry repeats forever. 40 polls fit the
+// 10s the cases advance the clock by, so a bounded watch always ends inside them.
 function fakeEngine(reads: Array<number | null>) {
   const state = { stopCount: 0, statsReads: 0 }
   let index = 0
@@ -58,14 +59,33 @@ test("keeps the device claimed while a voice is still playing", () => {
   }
 })
 
-test("ends the watch when the engine stops reporting stats", () => {
+test("counts a failed stats read as playing, then ends a watch that never reads stats again", () => {
   jest.useFakeTimers()
   try {
     const { engine, state } = fakeEngine([null])
     watchUntilIdle(engine)
     jest.advanceTimersByTime(10_000)
-    expect(state.statsReads).toBe(1)
+    expect(state.statsReads).toBe(40)
     expect(state.stopCount).toBe(0)
+    jest.advanceTimersByTime(10_000)
+    expect(state.statsReads).toBe(40)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("keeps the release watch across a transient stats failure", () => {
+  jest.useFakeTimers()
+  try {
+    const { engine, state } = fakeEngine([null, 1, 0])
+    watchUntilIdle(engine)
+    let polls = 0
+    while (state.stopCount === 0 && polls < 40) {
+      jest.advanceTimersToNextTimer()
+      polls += 1
+    }
+    expect(state.stopCount).toBe(1)
+    expect(state.statsReads).toBe(6)
   } finally {
     jest.useRealTimers()
   }
